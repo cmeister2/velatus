@@ -9,7 +9,7 @@
     "test": "node --test release.config.test.mjs"
   },
   "engines": {
-    "node": ">=24.15.0"
+    "node": ">=26.13.0"
   },
   "overrides": {
     "@semantic-release/release-notes-generator": "15.0.0-beta.3"
