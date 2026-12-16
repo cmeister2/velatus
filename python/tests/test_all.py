@@ -4,6 +4,7 @@ import io
 import logging
 import sys
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import velatus
@@ -221,3 +222,32 @@ def test_formatter_result_types() -> None:
     assert formatter.format(make_log_record(["secret"])) == "['[MASKED]']"
     with pytest.raises(UnicodeEncodeError):
         formatter.format(make_log_record("\udfff"))
+
+
+def test_mask_handlers_shares_rules() -> None:
+    """Compile once and preserve each handler's format and the literal mask."""
+    handlers: list[logging.Handler] = [logging.StreamHandler() for _ in range(3)]
+    handlers[0].setFormatter(logging.Formatter("first: %(message)s"))
+    handlers[2].setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    with patch("velatus.SecretFormatter", wraps=velatus.SecretFormatter) as constructor:
+        velatus.mask_handlers(["abc", "abc", "abcd"], handlers, mask="$1")
+        constructor.assert_called_once()
+
+    record = make_log_record("value abcd")
+    assert [handler.format(record) for handler in handlers] == [
+        "first: value $1",
+        "value $1",
+        "INFO: value $1",
+    ]
+    handlers[0].setFormatter(None)
+    assert handlers[1].format(record) == "value $1"
+
+
+def test_mask_handlers_keeps_groups_separate() -> None:
+    """Sharing ends at the boundary of each mask_handlers call."""
+    first, second = logging.StreamHandler(), logging.StreamHandler()
+    velatus.mask_handlers(["one"], [first])
+    velatus.mask_handlers(["two"], [second], mask="")
+    record = make_log_record("one-two")
+    assert first.format(record) == "[MASKED]-two"
+    assert second.format(record) == "one-"
