@@ -153,3 +153,16 @@ def test_benchmark_formatter(
     record = logging.makeLogRecord({"msg": message})
     result = benchmark(formatter.format, record)
     assert result == message.replace("my_secret_key", "[MASKED]")
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_benchmark_handler_setup(
+    benchmark: BenchmarkFixture, secret_env: list[str], count: int
+) -> None:
+    """Measure the cost of installing the same secrets on multiple handlers."""
+
+    def install() -> None:
+        handlers: list[logging.Handler] = [QuietHandler() for _ in range(count)]
+        velatus.mask_handlers(secret_env, handlers)
+
+    benchmark(install)
