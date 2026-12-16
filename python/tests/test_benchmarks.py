@@ -1,6 +1,8 @@
 """Benchmark tests for the Velatus library"""
 
 import logging
+import random
+import string
 
 import pytest
 import velatus
@@ -166,3 +168,31 @@ def test_benchmark_handler_setup(
         velatus.mask_handlers(secret_env, handlers)
 
     benchmark(install)
+
+
+@pytest.mark.parametrize("size", [128, 4096])
+@pytest.mark.parametrize("hit", [False, True], ids=["miss", "hit"])
+def test_benchmark_large_secret_set(
+    benchmark: BenchmarkFixture, size: int, hit: bool
+) -> None:
+    """Measure batches of 64 varied messages against 1,000 long secrets."""
+    rng = random.Random(1468)
+    alphabet = string.ascii_letters + string.digits
+    secrets = ["".join(rng.choices(alphabet, k=32)) for _ in range(1000)]
+    formatter = velatus.SecretFormatter(secrets)
+    records = []
+    for _ in range(64):
+        message = "".join(rng.choices(alphabet + " .:[]{}/", k=size))
+        if hit:
+            secret = rng.choice(secrets)
+            start = rng.randrange(size - len(secret) + 1)
+            message = message[:start] + secret + message[start + len(secret) :]
+        record = logging.makeLogRecord({"msg": message})
+        assert ("[MASKED]" in formatter.format(record)) == hit
+        records.append(record)
+
+    def format_batch() -> None:
+        for record in records:
+            formatter.format(record)
+
+    benchmark(format_batch)
