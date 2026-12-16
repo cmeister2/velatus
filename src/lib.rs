@@ -52,9 +52,20 @@ impl SecretFormatter {
     }
 
     /// Format the log record and mask secrets in the resulting message.
-    fn format(&self, py: Python<'_>, record: Bound<PyAny>) -> PyResult<String> {
-        let message = format_record(&self.formatter, py, record)?;
-        Ok(self.redact(message))
+    fn format<'py>(
+        &self,
+        py: Python<'py>,
+        record: Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyString>> {
+        let result = self
+            .formatter
+            .bind(py)
+            .call_method1(pyo3::intern!(py, "format"), (record,))?;
+        let message = match result.cast_into::<PyString>() {
+            Ok(s) => s,
+            Err(e) => e.into_inner().str()?,
+        };
+        self.redact(message)
     }
 
     /// Redact secrets from exceptions and write the traceback to stderr.
@@ -66,12 +77,12 @@ impl SecretFormatter {
         exc_traceback: Option<Bound<PyAny>>,
     ) -> PyResult<()> {
         let traceback_module = py.import("traceback")?;
-        let tb_lines: Vec<String> = traceback_module
-            .call_method1("format_exception", (exc_type, exc_value, exc_traceback))?
-            .extract()?;
-
-        let joined = tb_lines.join("");
-        let redacted = self.redact(joined);
+        let lines = traceback_module
+            .call_method1("format_exception", (exc_type, exc_value, exc_traceback))?;
+        let joined = PyString::new(py, "")
+            .call_method1("join", (lines,))?
+            .cast_into::<PyString>()?;
+        let redacted = self.redact(joined)?;
         let sys_module = py.import("sys")?;
         let stderr = sys_module.getattr("stderr")?;
         stderr.call_method1("write", (redacted,))?;
@@ -79,25 +90,31 @@ impl SecretFormatter {
         Ok(())
     }
 
-    /// Replace all secret occurrences in `message` with the mask string.
-    fn redact(&self, message: String) -> String {
-        let mut matches = self.matcher.find_iter(&message).peekable();
+    /// Replace secret occurrences with the literal mask.
+    fn redact<'py>(&self, message: Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+        let text = message.to_str()?;
+        let mut matches = self.matcher.find_iter(text).peekable();
 
         if matches.peek().is_none() {
-            return message;
+            // Preserve the plain str return type even for a str subclass.
+            return if message.is_exact_instance_of::<PyString>() {
+                Ok(message)
+            } else {
+                Ok(PyString::new(message.py(), text))
+            };
         }
 
-        let mut masked = String::with_capacity(message.len());
+        let mut masked = String::with_capacity(text.len());
         let mut last_end = 0;
 
         for mat in matches {
-            masked.push_str(&message[last_end..mat.start()]);
+            masked.push_str(&text[last_end..mat.start()]);
             masked.push_str(&self.mask);
             last_end = mat.end();
         }
 
-        masked.push_str(&message[last_end..]);
-        masked
+        masked.push_str(&text[last_end..]);
+        Ok(PyString::new(message.py(), &masked))
     }
 }
 
@@ -124,18 +141,6 @@ fn normalize_secrets(secrets: Vec<Bound<PyString>>) -> PyResult<Vec<String>> {
     secrets.retain(|secret| seen.insert(secret.clone()));
 
     Ok(secrets)
-}
-
-/// Delegate to the Python formatter and return the resulting string.
-fn format_record(formatter: &Py<PyAny>, py: Python<'_>, record: Bound<PyAny>) -> PyResult<String> {
-    let result = formatter.bind(py).call_method1("format", (record,))?.unbind();
-    let bound = result.bind(py);
-
-    if let Ok(string) = bound.cast::<PyString>() {
-        string.extract::<String>()
-    } else {
-        bound.str()?.extract::<String>()
-    }
 }
 
 /// Velatus: A Python module for masking sensitive information in log messages.
