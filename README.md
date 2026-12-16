@@ -30,7 +30,9 @@ INFO:root:Printing out [MASKED], [MASKED]
 
 velatus ships a `SecretFormatter` implemented in Rust with PyO3. It wraps an existing `logging.Formatter`, so handlers keep their normal logging format while the final text gets redacted.
 
-The formatter compiles the secret strings into an Aho-Corasick matcher. Each formatted log message is scanned once, even when you have many secrets.
+The formatter compiles the secret strings into an Aho-Corasick matcher. Handlers installed by one call to `mask_handlers` share this matcher and keep their own formatting.
+
+For large sets of long secrets, a prefilter skips positions where no secret can start. Aho-Corasick still determines every match. The prefilter uses 72 KiB of lookup tables per shared matcher. It runs when there are more than 64 distinct secrets, the shortest is at least eight UTF-8 bytes long, and the secrets start with at least four distinct bytes.
 
 Matching uses leftmost-longest semantics. If both `abc` and `abcd` are configured as secrets, `abcd` is masked as one complete match even if `abc` appears first in the input list.
 

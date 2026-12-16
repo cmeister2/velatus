@@ -1,17 +1,36 @@
 //! Velatus: A Python module for masking sensitive information in log messages.
 
+mod prefilter;
+
 use std::{collections::HashSet, sync::Arc};
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, Match, MatchKind};
 use log::debug;
 use pyo3::{prelude::*, types::PyString};
+
+use prefilter::ShiftTable;
 
 /// Compiled secrets and mask shared by one group of handlers.
 struct Redactor {
     /// Multi-pattern matcher built from the secret strings.
     matcher: AhoCorasick,
+    /// Optional lookup tables for skipping impossible starting positions.
+    shifts: Option<ShiftTable>,
     /// Replacement text for masked secrets.
     mask: String,
+}
+
+impl Redactor {
+    /// Find the next match after skipping bytes that cannot start a secret.
+    fn find(&self, text: &str, offset: usize) -> Option<Match> {
+        let start = match &self.shifts {
+            Some(table) => offset + table.candidate(&text.as_bytes()[offset..])?,
+            None => offset,
+        };
+        // A candidate can fall inside a UTF-8 character. Only the actual
+        // match boundaries returned by the matcher are safe for slicing str.
+        self.matcher.find(Input::new(text).span(start..text.len()))
+    }
 }
 
 /// A logging formatter that masks secrets after formatting the record.
@@ -65,12 +84,14 @@ impl SecretFormatter {
 
         let matcher = AhoCorasickBuilder::new()
             .match_kind(MatchKind::LeftmostLongest)
-            .build(patterns)
+            .build(&patterns)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
 
+        let shifts = ShiftTable::build(&patterns, matcher.min_pattern_len());
         drop(secrets);
         let redactor = Arc::new(Redactor {
             matcher,
+            shifts,
             mask: mask.unwrap_or_else(|| "[MASKED]".to_string()),
         });
         Self::wrap(py, redactor, existing_formatter)
@@ -128,9 +149,9 @@ impl SecretFormatter {
     /// Replace secret occurrences with the literal mask.
     fn redact<'py>(&self, message: Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
         let text = message.to_str()?;
-        let mut matches = self.redactor.matcher.find_iter(text).peekable();
+        let mut next = self.redactor.find(text, 0);
 
-        if matches.peek().is_none() {
+        if next.is_none() {
             // Preserve the plain str return type even for a str subclass.
             return if message.is_exact_instance_of::<PyString>() {
                 Ok(message)
@@ -142,10 +163,11 @@ impl SecretFormatter {
         let mut masked = String::with_capacity(text.len());
         let mut last_end = 0;
 
-        for mat in matches {
+        while let Some(mat) = next {
             masked.push_str(&text[last_end..mat.start()]);
             masked.push_str(&self.redactor.mask);
             last_end = mat.end();
+            next = self.redactor.find(text, last_end);
         }
 
         masked.push_str(&text[last_end..]);
