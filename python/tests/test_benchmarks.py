@@ -141,3 +141,15 @@ def test_benchmark_no_filtering(
         log_many_messages,
         logger,
     )
+
+
+@pytest.mark.parametrize("hit", [False, True], ids=["miss", "hit"])
+def test_benchmark_formatter(
+    benchmark: BenchmarkFixture, secret_env: list[str], hit: bool
+) -> None:
+    """Time the formatter alone on a short, prebuilt record."""
+    formatter = velatus.SecretFormatter(secret_env)
+    message = "Logging message with my_secret_key" if hit else "Logging a plain message"
+    record = logging.makeLogRecord({"msg": message})
+    result = benchmark(formatter.format, record)
+    assert result == message.replace("my_secret_key", "[MASKED]")

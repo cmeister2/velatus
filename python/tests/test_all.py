@@ -190,3 +190,34 @@ def test_mask_exceptions_handles_custom_exception_constructor() -> None:
     finally:
         sys.stderr = original_stderr
         sys.excepthook = original_hook
+
+
+def test_redact_reuses_plain_strings() -> None:
+    """Return the same plain string on a miss, even with non-ASCII text."""
+    formatter = velatus.SecretFormatter(["秘密"])
+    message = "résumé " * 100
+    assert formatter.redact(message=message) is message
+    assert formatter.redact(message + "秘密") == message + "[MASKED]"
+
+
+def test_formatter_result_types() -> None:
+    """Reuse plain strings and convert other formatter results to plain strings."""
+
+    class Echo(logging.Formatter):
+        def format(self, record: logging.LogRecord) -> Any:
+            return record.msg
+
+    class CustomString(str):
+        def __str__(self) -> str:
+            return "secret"
+
+    formatter = velatus.SecretFormatter(["secret"], existing_formatter=Echo())
+    message = "résumé " * 100
+    assert formatter.format(make_log_record(message)) is message
+    result = formatter.format(make_log_record(CustomString("safe")))
+    assert type(result) is str
+    assert result == "safe"
+    assert formatter.format(make_log_record(CustomString("secret"))) == "[MASKED]"
+    assert formatter.format(make_log_record(["secret"])) == "['[MASKED]']"
+    with pytest.raises(UnicodeEncodeError):
+        formatter.format(make_log_record("\udfff"))
